@@ -2,7 +2,8 @@
 (() => {
 'use strict';
 
-const PASS_HASH = '338e9094491903a2fc428b95acd0bf008eb3761b48e09cef6cb81d39bd85589e';
+const PASS_HASH = '348a3d21c3b40791b354104a13439c3d3a063de128cb7a2d676bbc17704a3f47';  // PBKDF2-SHA256, 250k rounds
+const PASS_SALT = 'prl-admin-v2';
 const GH = { owner:'fp-league', repo:'prl', branch:'main', path:'data.json' };
 const API = `https://api.github.com/repos/${GH.owner}/${GH.repo}`;
 const TOKEN_KEY = 'prl_gh_token';
@@ -15,6 +16,11 @@ const TIERED = ['home','standings','teams','drivers','calendar','results','drive
 let tier = 't1';
 try { tier = localStorage.getItem('prl_tier') || 't1'; } catch(e){}
 function setData(o){
+  if (!o || typeof o !== 'object') throw new Error('bad data');
+  o = deepClean(o);
+  o.league = o.league && typeof o.league === 'object' ? o.league : { name:'PRL', full:'Pinnacle Racing League', season:'' };
+  o.points = Array.isArray(o.points) && o.points.length ? o.points.map(n => Math.max(0, Math.min(100, +n || 0))).slice(0, 30) : [25,18,15,12,10,8,6,4,2,1];
+  if (o.tiers && typeof o.tiers === 'object') for (const t of Object.values(o.tiers)) ['drivers','calendar','results'].forEach(k => { if (!Array.isArray(t[k])) t[k] = []; });
   // migrate old single-tier format
   if (!o.tiers) { o.tiers = { t1:{ name:'Tier 1', drivers:o.drivers||[], calendar:o.calendar||[], results:o.results||[] }, t2:{ name:'Tier 2', drivers:[], calendar:[], results:[] } }; }
   delete o.drivers; delete o.calendar; delete o.results;
@@ -26,7 +32,32 @@ function setData(o){
 }
 const tierIds = () => Object.keys(D.tiers);
 const tierName = (id = tier) => (D.tiers[id] && D.tiers[id].name) || id.toUpperCase();
-const getToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch(e){ return ''; } };
+let tokenMem = '';                                   // decrypted key lives in memory only
+const getToken = () => tokenMem;
+const ENC_KEY = 'prl_gh_key_enc';
+const hasStoredKey = () => { try { return !!localStorage.getItem(ENC_KEY) || !!localStorage.getItem(TOKEN_KEY); } catch(_) { return false; } };
+const _b64e = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const _b64d = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function _aesKey(pass, salt){
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name:'PBKDF2', salt, iterations:250000, hash:'SHA-256' }, base, { name:'AES-GCM', length:256 }, false, ['encrypt','decrypt']);
+}
+async function storeKey(tok, pass){
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name:'AES-GCM', iv }, await _aesKey(pass, salt), new TextEncoder().encode(tok));
+  localStorage.setItem(ENC_KEY, JSON.stringify({ salt:_b64e(salt), iv:_b64e(iv), ct:_b64e(ct) }));
+  localStorage.removeItem(TOKEN_KEY);
+}
+async function unlockKey(pass){
+  try {
+    const old = localStorage.getItem(TOKEN_KEY);           // migrate keys saved by the old version
+    if (old) { await storeKey(old, pass); tokenMem = old; return true; }
+    const j = JSON.parse(localStorage.getItem(ENC_KEY) || 'null'); if (!j) return false;
+    const pt = await crypto.subtle.decrypt({ name:'AES-GCM', iv:_b64d(j.iv) }, await _aesKey(pass, _b64d(j.salt)), _b64d(j.ct));
+    tokenMem = new TextDecoder().decode(pt); return true;
+  } catch(_) { return false; }
+}
+function forgetKey(){ tokenMem = ''; try { localStorage.removeItem(ENC_KEY); localStorage.removeItem(TOKEN_KEY); } catch(_){} }
 const ghHeaders = (raw) => {
   const h = { 'Accept': raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json' };
   const t = getToken(); if (t) h.Authorization = 'Bearer ' + t;
@@ -42,6 +73,27 @@ async function loadData(){
   const r2 = await fetch(`${GH.path}?t=${Date.now()}`, { cache:'no-store' });
   if (!r2.ok) throw new Error('No data');
   return await r2.json();
+}
+
+/* ---------- input hygiene ---------- */
+const safeUrl = u => { u = String(u || '').trim(); if (!u) return '';
+  if (/^https:\/\//i.test(u)) return u;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(u) || u.startsWith('//')) return '';   // no javascript:, data:, http:, etc.
+  return /^[\w./-]+$/.test(u) ? u : ''; };
+const LIM = { name:60, title:140, body:6000, bio:600, note:600, def:200 };
+function clean(v, k){
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v === 'boolean') return v;
+  if (typeof v !== 'string') return v;
+  v = v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+  if (k === 'image' || k === 'photo' || k === 'url') return safeUrl(v);
+  if (k === 'color') return /^#[0-9a-f]{3,8}$/i.test(v) ? v : '#888888';
+  return v.slice(0, LIM[k] || LIM.def);
+}
+function deepClean(o, k){
+  if (Array.isArray(o)) return o.slice(0, 500).map(x => deepClean(x, k));
+  if (o && typeof o === 'object') { const r = {}; for (const [kk, vv] of Object.entries(o)) { if (kk === '__proto__' || kk === 'constructor' || kk === 'prototype') continue; r[kk] = deepClean(vv, kk); } return r; }
+  return clean(o, k);
 }
 
 /* ---------- auto-save: every admin change is committed to the repo ---------- */
@@ -86,6 +138,8 @@ async function sync(){
 /* upload an image file into the repo (resized), returns its path */
 async function uploadImage(file, base, dir = 'tracks'){
   if (!getToken()) throw new Error('auth');
+  if (!/^image\/(png|jpe?g|webp|gif)$/.test(file.type)) throw new Error('type');
+  if (file.size > 10 * 1024 * 1024) throw new Error('size');
   const bmp = await createImageBitmap(file);
   const scale = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
   const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * scale); cv.height = Math.round(bmp.height * scale);
@@ -367,11 +421,11 @@ function streamEmbed(url){
   return '';
 }
 function liveHTML(L){
-  const r = L.race, url = (D.live || {}).url || '', em = streamEmbed(url);
+  const r = L.race, url = safeUrl((D.live || {}).url), em = streamEmbed(url);
   return `<section class="live-zone">
     <div class="live-top"><span class="live-dot"></span><b>LIVE NOW</b><span>${r ? `${esc(tierName(L.tierId))} · Round ${r.round} · ${flag(r.country)} ${esc(r.name)}` : 'Race night'}</span></div>
     <div class="live-grid">
-      <div class="live-player">${em ? `<iframe src="${esc(em)}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen title="PRL live stream"></iframe>`
+      <div class="live-player">${em ? `<iframe src="${esc(em)}" sandbox="allow-scripts allow-same-origin allow-presentation allow-popups" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen title="PRL live stream"></iframe>`
         : `<div class="live-noplayer">${carSide('#ff6a00', 1)}<p>${url ? 'Stream is on another site' : 'Stream link coming soon'}</p></div>`}</div>
       <div class="live-side">
         ${r && r.image ? `<div class="live-track">${trackImg(r.image, 'sc-track', r.track)}</div>` : ''}
@@ -452,7 +506,7 @@ pages.home = () => {
         <button class="btn ghost replay" data-replay><span>▶ Lights out</span></button>
       </div>
     </div>
-    <img class="hero-logo" src="assets/logo.png" alt="PRL logo" onerror="this.remove()">
+    <img class="hero-logo" src="assets/logo.png" alt="PRL logo">
     <div class="hero-car hc1 moving">${carSide('#ff6a00', 1)}</div>
     <div class="hero-car hc2 moving">${carSide('#f2f2f2', 2)}</div>
     <div class="ticker"><div class="ticker-track">${tickHTML}${tickHTML}${tickHTML}${tickHTML}</div></div>
@@ -678,8 +732,12 @@ function drvCard(S, s){
 
 const RAW = `https://raw.githubusercontent.com/${GH.owner}/${GH.repo}/${GH.branch}/`;
 const isWiki = src => /upload\.wikimedia\.org/.test(src || '');
-const trackImg = (src, cls, alt) => src ? `<img class="${cls}${isWiki(src) ? ' inv' : ''}" src="${esc(src)}" alt="${esc(alt || 'Track map')}" loading="lazy"
-  onerror="${/^https?:/.test(src) ? 'this.remove()' : `if(!this.dataset.f){this.dataset.f=1;this.src='${RAW}'+this.getAttribute('src')}else{this.remove()}`}">` : '';
+const trackImg = (src, cls, alt) => (src = safeUrl(src)) ? `<img class="${cls}${isWiki(src) ? ' inv' : ''}" src="${esc(src)}" alt="${esc(alt || 'Track map')}" loading="lazy" data-fb="${/^https:/.test(src) ? '' : '1'}">` : '';
+// image fallbacks without inline handlers (lets the page run a strict content-security policy)
+document.addEventListener('error', e => {
+  const im = e.target; if (!(im instanceof HTMLImageElement)) return;
+  if (im.dataset.fb === '1') { im.dataset.fb = '2'; im.src = RAW + im.getAttribute('src'); } else im.remove();
+}, true);
 const wikiCredit = src => {
   if (!isWiki(src)) return '';
   const m = decodeURIComponent(src).match(/\/(?:thumb\/)?[0-9a-f]\/[0-9a-f]{2}\/([^/]+)/);
@@ -905,13 +963,22 @@ pages.results = () => {
 };
 
 /* ---------- ADMIN ---------- */
-let authed = false;
-try { authed = sessionStorage.getItem('prl_admin') === '1'; } catch(e){}
+let authed = false, passMem = '';
+try { sessionStorage.removeItem('prl_admin'); } catch(e){}
+const IDLE_MS = 20 * 60e3; let lastAct = Date.now();
+['pointerdown','keydown'].forEach(ev => addEventListener(ev, () => lastAct = Date.now(), { passive:true }));
+function lockAdmin(msg){ authed = false; passMem = ''; tokenMem = ''; if (current === 'admin') render(); if (msg) toast(msg); }
+setInterval(() => { if (authed && Date.now() - lastAct > IDLE_MS && !syncing && !syncMsgs.length) lockAdmin('Admin locked after 20 min idle'); }, 30000);
 
-async function sha256(s){
-  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+async function passHash(s){
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(s), 'PBKDF2', false, ['deriveBits']);
+  const b = await crypto.subtle.deriveBits({ name:'PBKDF2', salt:new TextEncoder().encode(PASS_SALT), iterations:250000, hash:'SHA-256' }, k, 256);
   return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2,'0')).join('');
 }
+/* wrong-passcode lockout: 5 tries, then an increasing wait */
+const LOCK_KEY = 'prl_gate';
+const gateState = () => { try { return JSON.parse(localStorage.getItem(LOCK_KEY)) || { n:0, until:0 }; } catch(_) { return { n:0, until:0 }; } };
+const setGate = g => { try { localStorage.setItem(LOCK_KEY, JSON.stringify(g)); } catch(_){} };
 
 pages.admin = () => {
   if (!authed) return `<div class="gate" id="gate">
@@ -935,13 +1002,13 @@ pages.admin = () => {
 function connectView(first){
   return `<div class="panel">
     <h3>${first ? 'One-time setup: connect to GitHub' : 'GitHub connection'}</h3>
-    ${first ? `<div class="note-box">So your changes save and go live automatically, this device needs a GitHub key for the <b>${GH.owner}/${GH.repo}</b> repo. You only do this once per device.</div>` :
+    ${first ? `<div class="note-box">So your changes save and go live automatically, this device needs a GitHub key (limited to just this repo) for the <b>${GH.owner}/${GH.repo}</b> repo. You only do this once per device.</div>` :
       `<p class="sub" style="margin:0 0 14px">${getToken() ? '✓ This device is connected. Every change is committed to the repo and goes live instantly.' : 'Not connected.'}</p>`}
     <ol class="steps">
       <li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com → New fine-grained token</a>.</li>
       <li><b>Resource owner:</b> ${GH.owner} · <b>Repository access:</b> Only select repositories → <b>${GH.repo}</b>.</li>
       <li><b>Permissions → Repository → Contents:</b> Read and write.</li>
-      <li>Generate, copy it, and paste it below. It stays in this browser only.</li>
+      <li>Set an <b>expiration</b> (e.g. 90 days). Generate, copy it, and paste it below. It's encrypted with your passcode and kept in this browser only.</li>
     </ol>
     <form id="tokenForm" class="actions" style="margin-top:14px">
       <input type="password" id="tokenIn" placeholder="github_pat_…" autocomplete="off" style="flex:1;min-width:220px">
@@ -1244,7 +1311,7 @@ app.addEventListener('click', async e => {
 
   /* admin */
   if (t.dataset.at) { pages.admin.tab = t.dataset.at; render(true); return; }
-  if (t.dataset.logout !== undefined) { authed = false; try{sessionStorage.removeItem('prl_admin');}catch(_){} render(); return; }
+  if (t.dataset.logout !== undefined) { lockAdmin('Locked'); return; }
   if (t.dataset.edit) { const [k,id] = t.dataset.edit.split(':'); editing[k] = id; render(true); app.querySelector('form[data-crud]')?.scrollIntoView({behavior:'smooth', block:'center'}); return; }
   if (t.dataset.cancel) { editing[t.dataset.cancel] = null; render(true); return; }
   if (t.dataset.del) {
@@ -1288,10 +1355,12 @@ app.addEventListener('click', async e => {
     save('Season archived'); render(true); return;
   }
   if (t.dataset.savelive !== undefined) {
-    D.live = { mode: document.getElementById('lvMode').value, url: document.getElementById('lvUrl').value.trim(), note: document.getElementById('lvNote').value.trim() };
+    const lu = document.getElementById('lvUrl').value.trim();
+    if (lu && !safeUrl(lu)) { toast('Stream link must start with https://'); return; }
+    D.live = { mode: ['auto','on','off'].includes(document.getElementById('lvMode').value) ? document.getElementById('lvMode').value : 'auto', url: safeUrl(lu), note: clean(document.getElementById('lvNote').value.trim(), 'note') };
     save('Live settings saved'); syncLive(); render(true); return;
   }
-  if (t.dataset.disconnect !== undefined) { try { localStorage.removeItem(TOKEN_KEY); } catch(_){} setSync.last = null; toast('Disconnected'); render(true); return; }
+  if (t.dataset.disconnect !== undefined) { forgetKey(); setSync.last = null; toast('Disconnected'); render(true); return; }
   if (t.dataset.savelg !== undefined) {
     D.league.name = document.getElementById('lgName').value.trim() || 'PRL';
     D.league.full = document.getElementById('lgFull').value.trim();
@@ -1328,9 +1397,16 @@ app.addEventListener('submit', async e => {
   const f = e.target;
   if (f.id === 'gateForm') {
     const v = document.getElementById('pass').value;
+    const gs = gateState();
+    if (gs.until > Date.now()) { toast(`Too many tries — wait ${Math.ceil((gs.until - Date.now()) / 1000)}s`); return; }
+    const btn = f.querySelector('button'); btn.disabled = true;
     let ok = false;
-    try { ok = (await sha256(v)) === PASS_HASH; } catch(_) { ok = false; }
-    if (ok) { authed = true; try{sessionStorage.setItem('prl_admin','1');}catch(_){} toast('Welcome to Race Control');
+    try { ok = (await passHash(v)) === PASS_HASH; } catch(_) { ok = false; }
+    btn.disabled = false;
+    if (!ok) { gs.n++; if (gs.n >= 5) gs.until = Date.now() + Math.min(15 * 60e3, 30e3 * 2 ** (gs.n - 5)); setGate(gs); }
+    if (ok) { setGate({ n:0, until:0 }); authed = true; passMem = v; lastAct = Date.now();
+      if (hasStoredKey() && !(await unlockKey(v))) toast('Saved GitHub key could not be unlocked — reconnect');
+      toast('Welcome to Race Control');
       try { setData(await loadData()); } catch(_){}  // make sure we edit the very latest version
       render(); }
     else { const g = document.getElementById('gate'); g.classList.remove('shake'); void g.offsetWidth; g.classList.add('shake'); toast('Wrong passcode'); }
@@ -1343,8 +1419,11 @@ app.addEventListener('submit', async e => {
       const r = await fetch(API, { headers: { 'Accept':'application/vnd.github+json', Authorization:'Bearer ' + tok } });
       if (!r.ok) throw 0;
       const j = await r.json();
+      if (j.full_name && j.full_name.toLowerCase() !== `${GH.owner}/${GH.repo}`.toLowerCase()) { toast('That key is for a different repo'); return; }
       if (j.permissions && !j.permissions.push) { toast('That key can\'t write to the repo'); return; }
-      try { localStorage.setItem(TOKEN_KEY, tok); } catch(_) { toast('Browser storage blocked'); return; }
+      if (/^gh[pousr]_/.test(tok) && !/^github_pat_/.test(tok)) toast('Tip: a fine-grained key (github_pat_…) limited to this repo is safer');
+      if (!passMem) { toast('Unlock admin first'); return; }
+      try { await storeKey(tok, passMem); tokenMem = tok; } catch(_) { toast('Browser storage blocked'); return; }
       setSync.last = ['ok', '✓ Connected — changes go live automatically'];
       setData(await loadData()); toast('Connected to GitHub'); render(true);
     } catch(_) { toast('GitHub didn\'t accept that key'); }
@@ -1352,7 +1431,7 @@ app.addEventListener('submit', async e => {
   }
   if (f.dataset.crud) {
     const k = f.dataset.crud, c = CRUD[k], fd = new FormData(f), obj = {};
-    c.fields.forEach(fl => { let v = (fd.get(fl.k) ?? '').toString().trim(); if (fl.t === 'number') v = Number(v) || 0; obj[fl.k] = v; });
+    c.fields.forEach(fl => { let v = (fd.get(fl.k) ?? '').toString().trim(); if (fl.t === 'number') v = Math.max(0, Math.min(999, Math.round(Number(v) || 0))); obj[fl.k] = clean(v, fl.k); });
     if (k === 'drivers' && !obj.name) return toast('Name required');
     if (k === 'teams' && !obj.name) return toast('Team name required');
     if (k === 'calendar' && !obj.name) return toast('Race name required');
@@ -1363,7 +1442,7 @@ app.addEventListener('submit', async e => {
         const btn = f.querySelector('button.btn'); btn.disabled = true; btn.querySelector('span').textContent = 'Uploading image…';
         const base = k === 'calendar' ? `${tier}-r${obj.round}` : `${k}-${(obj.name || obj.champion || 'img').toLowerCase().replace(/[^a-z0-9]+/g,'-').slice(0,30)}`;
         try { obj[fl.k] = await uploadImage(file, base, fl.dir || 'tracks'); }
-        catch(err) { toast(err.message === 'auth' ? 'Connect GitHub in Settings first' : 'Image upload failed'); btn.disabled = false; btn.querySelector('span').textContent = 'Try again'; return; }
+        catch(err) { toast({ auth:'Connect GitHub in Settings first', type:'Use a PNG, JPG, WebP or GIF image', size:'Image too big (max 10 MB)' }[err.message] || 'Image upload failed'); btn.disabled = false; btn.querySelector('span').textContent = 'Try again'; return; }
       }
     }
     if (k === 'hall' && !obj.champion) return toast('Champion name required');

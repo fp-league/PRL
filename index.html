@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://upload.wikimedia.org https://raw.githubusercontent.com; connect-src 'self' https://api.github.com; frame-src https://player.twitch.tv https://www.youtube.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>PRL — Pinnacle Racing League</title>
 <meta name="theme-color" content="#0a0a0a">
@@ -27,7 +29,7 @@
   <div class="intro-cars"></div>
   <div class="intro-flash"></div>
   <div class="intro-logo">
-    <span class="brand-logo xl"><img src="assets/logo.png" alt="PRL" onerror="this.remove()"><b>PRL</b></span>
+    <span class="brand-logo xl"><img src="assets/logo.png" alt="PRL"><b>PRL</b></span>
     <div class="intro-sub">Pinnacle Racing League</div>
   </div>
   <button class="intro-sound" type="button" data-sound></button>
@@ -45,7 +47,7 @@
 
 <header id="topbar">
   <a href="#home" class="brand" aria-label="PRL home">
-    <span class="brand-logo"><img src="assets/logo.png" alt="" onerror="this.remove()"><b>PRL</b></span>
+    <span class="brand-logo"><img src="assets/logo.png" alt=""><b>PRL</b></span>
     <span class="brand-sub">Pinnacle Racing League</span>
   </a>
   <div id="tierSwitch" class="tier-switch" aria-label="Choose tier"></div>
@@ -89,7 +91,7 @@
 <footer id="foot">
   <div class="foot-chequer"></div>
   <div class="foot-inner">
-    <span class="brand-logo small"><img src="assets/logo.png" alt="" onerror="this.remove()"><b>PRL</b></span>
+    <span class="brand-logo small"><img src="assets/logo.png" alt=""><b>PRL</b></span>
     <span>Pinnacle Racing League · <span id="season-label"></span></span>
     <span class="foot-btns"><button class="foot-sound install-btn" type="button" data-install hidden>📲 Install app</button><button class="foot-sound" type="button" data-sound></button></span>
   </div>
