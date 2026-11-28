@@ -405,6 +405,16 @@
           "country": "",
           "photo": "",
           "bio": ""
+        },
+        {
+          "id": "d79kpv1",
+          "name": "Torres",
+          "number": 0,
+          "role": "Race seat",
+          "team": "rb",
+          "country": "",
+          "photo": "",
+          "bio": ""
         }
       ],
       "calendar": [
